@@ -1147,17 +1147,19 @@ def validate_reading(t_max, t_min):
     return None
 
 
-def check_scale_edge(image, t_max, t_min):
+def check_scale_edge(image, t_max, t_min, s_min=None, s_max=None):
     """
-    If the colour bar can be read, refuse readings that sit at the very
-    top or bottom of the scale (the colours are saturated there, so the
-    value is not reliable). Returns a problem text or None.
+    Refuse readings that sit at the very top or bottom of the colour scale
+    (the colours are saturated there, so the value is not reliable).
+    Uses the scale limits given by the area picker; if none were given it
+    tries to read the colour bar. Returns a problem text or None.
     """
-    try:
-        scale = analyze_thermal_image(image)
-    except Exception:
-        return None
-    s_min, s_max = scale.get("min"), scale.get("max")
+    if s_min is None or s_max is None:
+        try:
+            scale = analyze_thermal_image(image)
+        except Exception:
+            return None
+        s_min, s_max = scale.get("min"), scale.get("max")
     if s_min is None or s_max is None:
         return None
     if t_max >= s_max - EDGE_MARGIN or t_min <= s_min + EDGE_MARGIN:
@@ -2039,7 +2041,9 @@ elif page == "Thermal Analysis Studio":
                             edge_problem = check_scale_edge(
                                 image,
                                 maximum_temperature,
-                                minimum_temperature
+                                minimum_temperature,
+                                picked.get("scale_min"),
+                                picked.get("scale_max")
                             )
                             if edge_problem:
                                 raise ValueError(edge_problem)
