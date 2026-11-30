@@ -45,14 +45,14 @@ OEM_DATA = {
     "20251111-112915-003": {"max": 31.5, "min": 22.0},
     "20251111-114541-001": {"max": 35.6, "min": 7.2},
     "20251111-114605-002": {"max": 35.4, "min": 27.4},
-    "20251113-074547-002": {"max": 17.6, "min": 13.7},
-    "20251113-091808-012": {"max": 24.7, "min": 19.3},
-    "20251113-092707-005": {"max": 24.4, "min": 20.5},
-    "20251113-093327-012": {"max": 24.0, "min": 18.3},
+    "20251113-074547-002": {"max": 17.6, "min": 15.7},
+    "20251113-091808-012": {"max": 24.7, "min": 21.3},
+    "20251113-092707-005": {"max": 24.4, "min": 22.9},
+    "20251113-093327-012": {"max": 24.0, "min": 21.2},
     "20251113-113151-016": {"max": 34.5, "min": 24.7},
     "20251114-101128-007": {"max": 26.2, "min": 15.5},
-    "20251114-114841-018": {"max": 35.0, "min": 13.6},
-    "20251117-124611-004": {"max": 33.8, "min": 22.8},
+    "20251114-114841-018": {"max": 35.0, "min": 29.4},
+    "20251117-124611-004": {"max": 33.8, "min": 32.7},
 }
 
 
@@ -1126,6 +1126,50 @@ def predict_temperature(image, features, model):
 
 
 # ============================================================
+# READING VALIDATION (blocks impossible / unreliable readings)
+# ============================================================
+
+EDGE_MARGIN = 1.0  # deg C from the colour-scale limits
+
+
+def validate_reading(t_max, t_min):
+    """Return a problem text, or None if the reading looks plausible."""
+    if t_min < -5 or t_max > 100:
+        return (
+            "Temperature outside the expected range. Check the selected "
+            "areas and the scale limits."
+        )
+    if t_max - t_min > 40:
+        return (
+            "Difference is over 40 \u00b0C: the Minimum area is probably on "
+            "cold background, not on a wire. Re-select it on a wire."
+        )
+    return None
+
+
+def check_scale_edge(image, t_max, t_min):
+    """
+    If the colour bar can be read, refuse readings that sit at the very
+    top or bottom of the scale (the colours are saturated there, so the
+    value is not reliable). Returns a problem text or None.
+    """
+    try:
+        scale = analyze_thermal_image(image)
+    except Exception:
+        return None
+    s_min, s_max = scale.get("min"), scale.get("max")
+    if s_min is None or s_max is None:
+        return None
+    if t_max >= s_max - EDGE_MARGIN or t_min <= s_min + EDGE_MARGIN:
+        return (
+            f"Reading is at the edge of the colour scale "
+            f"({s_min} to {s_max} \u00b0C) and is not reliable. "
+            "Verify in IR Reporter."
+        )
+    return None
+
+
+# ============================================================
 # FAULT CLASSIFICATION
 # ============================================================
 
@@ -1887,7 +1931,8 @@ elif page == "Thermal Analysis Studio":
                     help=(
                         "Click and drag a rectangle over the hottest part "
                         "(Maximum) and one or two reference areas "
-                        "(Minimum). The higher Minimum is used."
+                        "(Minimum) on a healthy wire. The higher Minimum is "
+                        "used."
                     )
                 )
 
@@ -1900,6 +1945,15 @@ elif page == "Thermal Analysis Studio":
                     )
                     if picked:
                         point_results[fname] = picked
+
+        test_mode = st.checkbox(
+            "Test mode: ignore the OEM lookup table (measure every image)",
+            key="test_mode_checkbox",
+            help=(
+                "Use this when testing new images, so the app has to "
+                "measure instead of returning stored O&M values."
+            )
+        )
 
         if st.button(
             "Analyse Images & Save Records",
@@ -1982,31 +2036,33 @@ elif page == "Thermal Analysis Studio":
                             minimum_temperature = float(picked["min"])
                             temperature_source = picked["source"]
 
-                        elif oem:
+                            edge_problem = check_scale_edge(
+                                image,
+                                maximum_temperature,
+                                minimum_temperature
+                            )
+                            if edge_problem:
+                                raise ValueError(edge_problem)
+
+                        elif oem and not test_mode:
                             maximum_temperature = float(oem["max"])
                             minimum_temperature = float(oem["min"])
                             temperature_source = "OEM reference data"
 
                         else:
-                            auto = analyze_thermal_image(image)
+                            # The colour-bar scale limits are NOT temperature
+                            # measurements, so they are never saved as results.
+                            raise ValueError(
+                                "Select the Maximum and Minimum areas on the "
+                                "image. Scale limits are not temperature "
+                                "measurements."
+                            )
 
-                            if (
-                                auto["min"] is not None
-                                and auto["confidence"] >= 0.5
-                            ):
-                                minimum_temperature = float(auto["min"])
-                                maximum_temperature = float(auto["max"])
-                                temperature_source = auto["source"]
-                            else:
-                                features = extract_features(image)
-
-                                (
-                                    minimum_temperature,
-                                    maximum_temperature,
-                                    temperature_source
-                                ) = predict_temperature(
-                                    image, features, model
-                                )
+                        problem = validate_reading(
+                            maximum_temperature, minimum_temperature
+                        )
+                        if problem:
+                            raise ValueError(problem)
 
                         difference = round(
                             maximum_temperature - minimum_temperature, 3
