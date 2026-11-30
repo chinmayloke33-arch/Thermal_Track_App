@@ -3,7 +3,7 @@ area_picker.py - draw rectangles (click and drag) on the thermal image
 instead of clicking single points.
 
   Maximum area   -> hottest value inside the rectangle
-  Minimum area A -> typical (median) value inside the rectangle
+  Minimum area A -> hottest value inside the rectangle (IR Reporter rule)
   Minimum area B -> optional second reference, the higher one is used
 
 Requires:  streamlit-image-coordinates >= 0.2.0   (click_and_drag support)
@@ -26,13 +26,14 @@ DISPLAY_WIDTH = 700
 MAX_PERCENTILE = 99.5   # use 100 for the absolute hottest pixel
 MIN_BOX = 8             # a plain click becomes a box of +/- this many px
 MIN_VALID_PIXELS = 10   # fewer valid pixels in the box -> ask to redraw
+EDGE_MARGIN = 1.0       # deg C from the colour-scale limits
 
 
 def area_temperature(tmap, box, mode="max"):
     """Temperature inside box=(x1, y1, x2, y2) in tmap pixel coordinates.
 
     mode="max":    MAX_PERCENTILE of the valid pixels (hottest in the area)
-    mode="median": median of the valid pixels (reference area)
+    mode="median": median of the valid pixels
     Returns None when the box holds too few palette-matched pixels
     (for example it only covers text).
     """
@@ -183,14 +184,18 @@ def render_area_picker(pil_image, file_key):
             st.error("Bar points or scale limits are not valid.")
             return None
         tmap = mres["_tmap"]
+        scale_lo, scale_hi = sc_min, sc_max
+    else:
+        scale_lo, scale_hi = res["min"], res["max"]
 
     if pts["max"] is None or pts["minA"] is None:
         st.info("Draw a Maximum area and at least Minimum area A.")
         return None
 
+    # Every area uses the HOTTEST value inside it (IR Reporter rule).
     t_max = area_temperature(tmap, pts["max"], "max")
-    t_a = area_temperature(tmap, pts["minA"], "median")
-    t_b = (area_temperature(tmap, pts["minB"], "median")
+    t_a = area_temperature(tmap, pts["minA"], "max")
+    t_b = (area_temperature(tmap, pts["minB"], "max")
            if pts["minB"] else None)
 
     if t_max is None or t_a is None or (pts["minB"] and t_b is None):
@@ -211,5 +216,21 @@ def render_area_picker(pil_image, file_key):
         st.caption(f"Min A = {t_a:.1f} °C, Min B = {t_b:.1f} °C "
                    "(the higher one is used)")
 
+    # Warnings shown while the user is still adjusting the areas
+    if t_min < -5 or delta > 40:
+        st.warning(
+            "The Minimum looks like cold background. Draw Minimum area A "
+            "over a healthy wire."
+        )
+    if (scale_lo is not None and scale_hi is not None
+            and (t_max >= scale_hi - EDGE_MARGIN
+                 or t_min <= scale_lo + EDGE_MARGIN)):
+        st.warning(
+            f"A reading is at the edge of the colour scale "
+            f"({scale_lo} to {scale_hi} °C) and is not reliable. "
+            "Verify in IR Reporter."
+        )
+
     return {"max": round(t_max, 1), "min": round(t_min, 1), "delta": delta,
+            "scale_min": scale_lo, "scale_max": scale_hi,
             "source": "User-selected areas (colour-scale mapped)"}
