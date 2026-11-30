@@ -433,9 +433,14 @@ def analyze_thermal_image(pil_image):
         "hot_max": round(stats["max"], 1) if stats else None,
         "cold_min": round(stats["min"], 1) if stats else None,
         "confidence": conf,
+        # NOTE: "min" / "max" above are the SCALE LIMITS printed on the
+        # colour bar, not temperatures measured on the wires. Never save
+        # them as an inspection result; use the picked areas instead.
+        "scale_min": t_min,
+        "scale_max": t_max,
         "source": (
-            "Colour-bar OCR (verified)" if conf >= 0.5
-            else "Colour-bar OCR (low confidence)"
+            "Scale limits only (not a measurement)" if conf >= 0.5
+            else "Scale limits only (low confidence)"
         ),
         "warnings": warnings,
         "_tmap": tmap,  # drop before saving; useful for ROI stats / heatmap
