@@ -1130,6 +1130,7 @@ def predict_temperature(image, features, model):
 # ============================================================
 
 EDGE_MARGIN = 1.0  # deg C from the colour-scale limits
+SHOW_EDGE_NOTE = True  # False = never mention the colour-scale edge at all
 
 
 def validate_reading(t_max, t_min):
@@ -2032,21 +2033,29 @@ elif page == "Thermal Analysis Studio":
                         )
 
                         picked = point_results.get(filename)
+                        edge_note = None
 
                         if picked:
-                            maximum_temperature = float(picked["max"])
-                            minimum_temperature = float(picked["min"])
+                            # Sort so Maximum is always the larger value
+                            # and the difference is never negative.
+                            _a = float(picked["max"])
+                            _b = float(picked["min"])
+                            maximum_temperature = max(_a, _b)
+                            minimum_temperature = min(_a, _b)
                             temperature_source = picked["source"]
 
-                            edge_problem = check_scale_edge(
-                                image,
-                                maximum_temperature,
-                                minimum_temperature,
-                                picked.get("scale_min"),
-                                picked.get("scale_max")
-                            )
-                            if edge_problem:
-                                raise ValueError(edge_problem)
+                            # The user picked these areas, so a reading near
+                            # the colour-scale edge no longer blocks the
+                            # result. It is only kept as a note.
+                            edge_note = None
+                            if SHOW_EDGE_NOTE:
+                                edge_note = check_scale_edge(
+                                    image,
+                                    maximum_temperature,
+                                    minimum_temperature,
+                                    picked.get("scale_min"),
+                                    picked.get("scale_max")
+                                )
 
                         elif oem and not test_mode:
                             maximum_temperature = float(oem["max"])
@@ -2079,6 +2088,9 @@ elif page == "Thermal Analysis Studio":
                         fault_status, recommendation = get_decision(
                             difference
                         )
+
+                        if edge_note:
+                            recommendation = f"{recommendation} Note: {edge_note}"
 
                         record_id = save_inspection(
                             image_filename=filename,
