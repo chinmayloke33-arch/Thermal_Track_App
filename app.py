@@ -1940,32 +1940,6 @@ elif page == "Thermal Analysis Studio":
                 )
 
                 if use_points:
-                    manual_scale = st.checkbox(
-                        "Enter the colour-scale limits manually",
-                        key=f"manual_scale_{file_key}",
-                        help=(
-                            "Use this when the scale numbers on the image "
-                            "are hidden, blurred or read wrongly. Type the "
-                            "bottom and top values printed on the colour bar."
-                        )
-                    )
-                    man_min = man_max = None
-                    if manual_scale:
-                        sc1, sc2 = st.columns(2)
-                        man_min = sc1.number_input(
-                            "Scale bottom (\u00b0C)",
-                            value=0.0, step=0.1, format="%.1f",
-                            key=f"man_scale_min_{file_key}"
-                        )
-                        man_max = sc2.number_input(
-                            "Scale top (\u00b0C)",
-                            value=100.0, step=0.1, format="%.1f",
-                            key=f"man_scale_max_{file_key}"
-                        )
-                        if man_max <= man_min:
-                            st.error("Scale top must be higher than scale bottom.")
-                            man_min = man_max = None
-
                     picked = render_area_picker(
                         Image.open(
                             io.BytesIO(uploaded_file.getvalue())
@@ -1973,34 +1947,6 @@ elif page == "Thermal Analysis Studio":
                         file_key=file_key
                     )
                     if picked:
-                        picked = dict(picked)
-                        if man_min is not None and man_max is not None:
-                            det_min = picked.get("scale_min")
-                            det_max = picked.get("scale_max")
-                            if (
-                                det_min is not None
-                                and det_max is not None
-                                and det_max != det_min
-                            ):
-                                # Colour -> temperature is linear, so move the
-                                # picked values from the detected scale onto
-                                # the manual scale.
-                                k = (man_max - man_min) / (det_max - det_min)
-                                picked["max"] = round(
-                                    man_min + (float(picked["max"]) - det_min) * k, 1
-                                )
-                                picked["min"] = round(
-                                    man_min + (float(picked["min"]) - det_min) * k, 1
-                                )
-                            picked["scale_min"] = man_min
-                            picked["scale_max"] = man_max
-                            picked["source"] = (
-                                "User-selected areas (manual colour scale)"
-                            )
-                            st.caption(
-                                f"Manual scale applied: {man_min} to {man_max} \u00b0C. "
-                                f"Max {picked['max']} \u00b0C, Min {picked['min']} \u00b0C."
-                            )
                         point_results[fname] = picked
 
         test_mode = st.checkbox(
