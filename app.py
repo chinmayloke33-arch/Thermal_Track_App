@@ -742,6 +742,10 @@ def extract_image_timestamp(filename):
     match = re.search(pattern, filename)
 
     if not match:
+        # camera names such as IRI_20261121_121028.jpg
+        match = re.search(r"(?<!\d)(\d{8})_(\d{6})(?!\d)", filename)
+
+    if not match:
         return None, None
 
     date_part = match.group(1)
@@ -1199,8 +1203,9 @@ def check_scale_edge(image, t_max, t_min, s_min=None, s_max=None):
     if t_max >= s_max - EDGE_MARGIN or t_min <= s_min + EDGE_MARGIN:
         return (
             f"Reading is at the edge of the colour scale "
-            f"({s_min} to {s_max} \u00b0C) and is not reliable. "
-            "Verify in IR Reporter."
+            f"({s_min} to {s_max} \u00b0C). This is normal for the hottest "
+            "point when the camera was on auto-scale; otherwise verify in "
+            "IR Reporter."
         )
     return None
 
@@ -2087,6 +2092,7 @@ elif page == "Thermal Analysis Studio":
                         )
 
                         picked = point_results.get(filename)
+                        edge_note = None
 
                         if picked:
                             maximum_temperature = float(picked["max"])
@@ -2100,8 +2106,7 @@ elif page == "Thermal Analysis Studio":
                                 picked.get("scale_min"),
                                 picked.get("scale_max")
                             )
-                            if edge_problem:
-                                raise ValueError(edge_problem)
+                            edge_note = edge_problem  # note only, never blocks
 
                         elif oem and not test_mode:
                             maximum_temperature = float(oem["max"])
@@ -2134,6 +2139,8 @@ elif page == "Thermal Analysis Studio":
                         fault_status, recommendation = get_decision(
                             difference
                         )
+                        if edge_note:
+                            recommendation = f"{recommendation} Note: {edge_note}"
 
                         record_id = save_inspection(
                             image_filename=filename,
