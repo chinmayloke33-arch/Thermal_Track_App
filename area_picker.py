@@ -87,7 +87,6 @@ def render_area_picker(pil_image, file_key):
     tmap = res.get("_tmap")
 
     manual = tmap is None
-    override = False
     if manual:
         st.warning(
             "The colour bar was not detected automatically. Enter the "
@@ -108,33 +107,6 @@ def render_area_picker(pil_image, file_key):
             f"Scale read: {res['min']} to {res['max']} °C "
             f"({res['source']})"
         )
-        override = st.checkbox(
-            "Enter the colour-scale limits manually (if the read scale is wrong)",
-            key=f"{k}_override",
-        )
-        if override:
-            o1, o2 = st.columns(2)
-            ov_max = o1.number_input(
-                "Scale top (max) °C", value=float(res["max"]),
-                step=0.1, format="%.1f", key=f"{k}_ov_max",
-            )
-            ov_min = o2.number_input(
-                "Scale bottom (min) °C", value=float(res["min"]),
-                step=0.1, format="%.1f", key=f"{k}_ov_min",
-            )
-            if ov_max <= ov_min:
-                st.error("Scale top must be higher than scale bottom.")
-                override = False
-            else:
-                # Colour -> temperature is linear between the scale limits,
-                # so move the detected map onto the typed limits.
-                span = float(res["max"]) - float(res["min"])
-                if span > 0:
-                    tmap = (
-                        ov_min
-                        + (tmap - float(res["min"]))
-                        * ((ov_max - ov_min) / span)
-                    )
 
     target = st.radio(
         "Draw on the image (click and drag) to set:",
@@ -213,8 +185,6 @@ def render_area_picker(pil_image, file_key):
             return None
         tmap = mres["_tmap"]
         scale_lo, scale_hi = sc_min, sc_max
-    elif override:
-        scale_lo, scale_hi = ov_min, ov_max
     else:
         scale_lo, scale_hi = res["min"], res["max"]
 
@@ -257,12 +227,11 @@ def render_area_picker(pil_image, file_key):
                  or t_min <= scale_lo + EDGE_MARGIN)):
         st.warning(
             f"A reading is at the edge of the colour scale "
-            f"({scale_lo} to {scale_hi} °C) and is not reliable. "
-            "Verify in IR Reporter."
+            f"({scale_lo} to {scale_hi} °C). This is normal for the "
+            "hottest point on an auto-scaled image; otherwise verify in "
+            "IR Reporter."
         )
 
     return {"max": round(t_max, 1), "min": round(t_min, 1), "delta": delta,
             "scale_min": scale_lo, "scale_max": scale_hi,
-            "source": ("User-selected areas (manual colour scale)"
-                       if (not manual and override)
-                       else "User-selected areas (colour-scale mapped)")}
+            "source": "User-selected areas (colour-scale mapped)"}
