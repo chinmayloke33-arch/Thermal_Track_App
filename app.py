@@ -32,7 +32,41 @@ st.set_page_config(
 )
 
 IST = ZoneInfo("Asia/Kolkata")
-FAULT_THRESHOLD = 5.0
+FAULT_THRESHOLD = 10.0  # lowest band: below this the status is Normal
+
+# Attention schedule (temperature difference compared with adjacent /
+# nearby similar components)
+ATTENTION_BANDS = [
+    ("a", "> 30 \u00b0C", "24 hours"),
+    ("b", "20 \u00b0C - 30 \u00b0C", "5 days"),
+    ("c", "10 \u00b0C - 20 \u00b0C", "10 days"),
+    ("d", "< 10 \u00b0C", "Normal"),
+]
+
+
+def classify_difference(delta):
+    """Return (code, range text, duration) for a temperature difference."""
+    if delta > 30.0:
+        return ATTENTION_BANDS[0]
+    if delta >= 20.0:
+        return ATTENTION_BANDS[1]
+    if delta >= 10.0:
+        return ATTENTION_BANDS[2]
+    return ATTENTION_BANDS[3]
+
+
+def threshold_table_html():
+    rows = "".join(
+        f"<tr><td>{c}</td><td>{r}</td><td>{d}</td></tr>"
+        for c, r, d in ATTENTION_BANDS
+    )
+    return (
+        '<div class="krcl-table-wrapper"><table class="krcl-styled-table">'
+        "<thead><tr><th>Category</th>"
+        "<th>Variation of temperature</th>"
+        "<th>Duration for attending</th></tr></thead>"
+        f"<tbody>{rows}</tbody></table></div>"
+    )
 NO_RECORD = "No record found"
 
 
@@ -1130,7 +1164,6 @@ def predict_temperature(image, features, model):
 # ============================================================
 
 EDGE_MARGIN = 1.0  # deg C from the colour-scale limits
-SHOW_EDGE_NOTE = True  # False = never mention the colour-scale edge at all
 
 
 def validate_reading(t_max, t_min):
@@ -1183,16 +1216,19 @@ def get_decision(delta):
             "Temperature values are unavailable."
         )
 
-    if delta < FAULT_THRESHOLD:
+    code, rng, duration = classify_difference(delta)
+
+    if code == "d":
         return (
             "NO FAULT",
-            "Below the configured temperature-difference threshold."
+            f"Category {code}: variation {rng} compared with adjacent / "
+            "nearby similar components. Normal."
         )
 
     return (
         "FAULT",
-        "Requires inspection and attention within 2 days "
-        "under the configured rule."
+        f"Category {code}: variation {rng} compared with adjacent / "
+        f"nearby similar components. Attend within {duration}."
     )
 
 
@@ -1590,19 +1626,31 @@ page = st.sidebar.radio(
 
 st.sidebar.markdown("---")
 
+_side_rows = "".join(
+    f"<tr><td style='padding:3px 6px;'>{c}</td>"
+    f"<td style='padding:3px 6px;'>{r}</td>"
+    f"<td style='padding:3px 6px;'>{d}</td></tr>"
+    for c, r, d in ATTENTION_BANDS
+)
+
 st.sidebar.markdown(
     f"""
     <div style="background:#111d30;border:1px solid #263952;
                 padding:14px;border-radius:12px;">
-        <div style="font-size:11px;color:#91a5bf;">
-            FAULT THRESHOLD
+        <div style="font-size:11px;color:#91a5bf;margin-bottom:6px;">
+            TEMPERATURE VARIATION &amp; DURATION FOR ATTENDING
         </div>
-        <div style="font-size:25px;color:#56e0e8;
-                    font-weight:800;margin-top:4px;">
-            {FAULT_THRESHOLD:.1f} °C
-        </div>
-        <div style="font-size:11px;color:#91a5bf;">
-            Configured temperature difference
+        <table style="width:100%;font-size:12px;color:#e8eef8;
+                      border-collapse:collapse;">
+            <tr style="color:#fde047;">
+                <td style="padding:3px 6px;"></td>
+                <td style="padding:3px 6px;">Variation</td>
+                <td style="padding:3px 6px;">Attend</td>
+            </tr>
+            {_side_rows}
+        </table>
+        <div style="font-size:11px;color:#91a5bf;margin-top:6px;">
+            Compared with adjacent / nearby similar components
         </div>
     </div>
     """,
@@ -1802,6 +1850,12 @@ elif page == "Thermal Analysis Studio":
         "Upload inspection images. Select Station/Section and OHE Mast "
         "from the GPS master dataset dropdowns or use automatic OCR."
     )
+
+    section_heading(
+        "Temperature Variation and Duration for Attending",
+        "Variation is compared with adjacent / nearby similar components."
+    )
+    st.markdown(threshold_table_html(), unsafe_allow_html=True)
 
     st.markdown(
         """
@@ -2033,29 +2087,21 @@ elif page == "Thermal Analysis Studio":
                         )
 
                         picked = point_results.get(filename)
-                        edge_note = None
 
                         if picked:
-                            # Sort so Maximum is always the larger value
-                            # and the difference is never negative.
-                            _a = float(picked["max"])
-                            _b = float(picked["min"])
-                            maximum_temperature = max(_a, _b)
-                            minimum_temperature = min(_a, _b)
+                            maximum_temperature = float(picked["max"])
+                            minimum_temperature = float(picked["min"])
                             temperature_source = picked["source"]
 
-                            # The user picked these areas, so a reading near
-                            # the colour-scale edge no longer blocks the
-                            # result. It is only kept as a note.
-                            edge_note = None
-                            if SHOW_EDGE_NOTE:
-                                edge_note = check_scale_edge(
-                                    image,
-                                    maximum_temperature,
-                                    minimum_temperature,
-                                    picked.get("scale_min"),
-                                    picked.get("scale_max")
-                                )
+                            edge_problem = check_scale_edge(
+                                image,
+                                maximum_temperature,
+                                minimum_temperature,
+                                picked.get("scale_min"),
+                                picked.get("scale_max")
+                            )
+                            if edge_problem:
+                                raise ValueError(edge_problem)
 
                         elif oem and not test_mode:
                             maximum_temperature = float(oem["max"])
@@ -2088,9 +2134,6 @@ elif page == "Thermal Analysis Studio":
                         fault_status, recommendation = get_decision(
                             difference
                         )
-
-                        if edge_note:
-                            recommendation = f"{recommendation} Note: {edge_note}"
 
                         record_id = save_inspection(
                             image_filename=filename,
@@ -2922,7 +2965,7 @@ elif page == "System Status":
 
     config_df = pd.DataFrame([
         {
-            "Setting": "Fault threshold",
+            "Setting": "Fault threshold (below this = Normal)",
             "Value": f"{FAULT_THRESHOLD:.1f} °C"
         },
         {
