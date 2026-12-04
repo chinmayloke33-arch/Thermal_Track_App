@@ -86,16 +86,44 @@ def render_area_picker(pil_image, file_key):
     res = ss[f"{k}_res"]
     tmap = res.get("_tmap")
 
-    manual = tmap is None
-    if manual:
-        st.warning(
-            "The colour bar was not detected automatically. Enter the "
-            "scale limits shown on the image, then click the middle of "
-            "the colour bar at its TOP end and BOTTOM end."
+    auto_ok = tmap is not None
+    override = False
+    if auto_ok:
+        override = st.checkbox(
+            "Enter the colour scale manually (override the automatic scale)",
+            key=f"{k}_override",
+            help=(
+                "Use this when the automatic scale is wrong. Type the "
+                "limits printed on the image, then click the middle of the "
+                "colour bar at its TOP end and BOTTOM end."
+            ),
         )
+
+    manual = (not auto_ok) or override
+    if manual:
+        if auto_ok:
+            st.info(
+                "Manual scale: enter the limits printed on the image, then "
+                "click the middle of the colour bar at its TOP end and "
+                "BOTTOM end."
+            )
+        else:
+            st.warning(
+                "The colour bar was not detected automatically. Enter the "
+                "scale limits shown on the image, then click the middle of "
+                "the colour bar at its TOP end and BOTTOM end."
+            )
         m1, m2 = st.columns(2)
-        txt_max = m1.text_input("Scale top (max) °C", key=f"{k}_smax")
-        txt_min = m2.text_input("Scale bottom (min) °C", key=f"{k}_smin")
+        txt_max = m1.text_input(
+            "Scale top (max) °C", key=f"{k}_smax",
+            value=str(res["max"]) if auto_ok and res.get("max") is not None
+            else ""
+        )
+        txt_min = m2.text_input(
+            "Scale bottom (min) °C", key=f"{k}_smin",
+            value=str(res["min"]) if auto_ok and res.get("min") is not None
+            else ""
+        )
         try:
             sc_max, sc_min = float(txt_max), float(txt_min)
         except ValueError:
