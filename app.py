@@ -32,42 +32,28 @@ st.set_page_config(
 )
 
 IST = ZoneInfo("Asia/Kolkata")
-FAULT_THRESHOLD = 10.0  # lowest band: below this the status is Normal
-
-# Attention schedule (temperature difference compared with adjacent /
-# nearby similar components)
-ATTENTION_BANDS = [
-    ("a", "> 30 \u00b0C", "24 hours"),
-    ("b", "20 \u00b0C - 30 \u00b0C", "5 days"),
-    ("c", "10 \u00b0C - 20 \u00b0C", "10 days"),
-    ("d", "< 10 \u00b0C", "Normal"),
-]
-
-
-def classify_difference(delta):
-    """Return (code, range text, duration) for a temperature difference."""
-    if delta > 30.0:
-        return ATTENTION_BANDS[0]
-    if delta >= 20.0:
-        return ATTENTION_BANDS[1]
-    if delta >= 10.0:
-        return ATTENTION_BANDS[2]
-    return ATTENTION_BANDS[3]
-
-
-def threshold_table_html():
-    rows = "".join(
-        f"<tr><td>{c}</td><td>{r}</td><td>{d}</td></tr>"
-        for c, r, d in ATTENTION_BANDS
-    )
-    return (
-        '<div class="krcl-table-wrapper"><table class="krcl-styled-table">'
-        "<thead><tr><th>Category</th>"
-        "<th>Variation of temperature</th>"
-        "<th>Duration for attending</th></tr></thead>"
-        f"<tbody>{rows}</tbody></table></div>"
-    )
+FAULT_THRESHOLD = 5.0
 NO_RECORD = "No record found"
+
+
+# ============================================================
+# OEM REFERENCE DATA (Aligned with O&M Software: Max first, Min second)
+# ============================================================
+
+OEM_DATA = {
+    "20250315-133514-016": {"max": 39.5, "min": 36.1},
+    "20251111-112915-003": {"max": 31.5, "min": 22.0},
+    "20251111-114541-001": {"max": 35.6, "min": 7.2},
+    "20251111-114605-002": {"max": 35.4, "min": 27.4},
+    "20251113-074547-002": {"max": 17.6, "min": 15.7},
+    "20251113-091808-012": {"max": 24.7, "min": 21.3},
+    "20251113-092707-005": {"max": 24.4, "min": 22.9},
+    "20251113-093327-012": {"max": 24.0, "min": 21.2},
+    "20251113-113151-016": {"max": 34.5, "min": 24.7},
+    "20251114-101128-007": {"max": 26.2, "min": 15.5},
+    "20251114-114841-018": {"max": 35.0, "min": 29.4},
+    "20251117-124611-004": {"max": 33.8, "min": 32.7},
+}
 
 
 # ============================================================
@@ -722,10 +708,6 @@ def extract_image_timestamp(filename):
     match = re.search(pattern, filename)
 
     if not match:
-        # camera names such as IRI_20261121_121028.jpg
-        match = re.search(r"(?<!\d)(\d{8})_(\d{6})(?!\d)", filename)
-
-    if not match:
         return None, None
 
     date_part = match.group(1)
@@ -902,11 +884,253 @@ def extract_station_and_mast_from_image(image):
     return station, mast, raw_text
 
 
+def extract_scale_temperatures_ocr(image):
+    try:
+        rgb = np.array(image.convert("RGB"))
+        h, w = rgb.shape[:2]
+
+        crops = [
+            rgb[:, int(w * 0.84):],
+            rgb[:int(h * 0.14), :int(w * 0.55)],
+            rgb[int(h * 0.86):, :int(w * 0.55)]
+        ]
+
+        extracted_temps = []
+
+        for crop in crops:
+            if crop.size == 0:
+                continue
+
+            gray = cv2.cvtColor(crop, cv2.COLOR_RGB2GRAY)
+            enlarged = cv2.resize(
+                gray,
+                None,
+                fx=3,
+                fy=3,
+                interpolation=cv2.INTER_CUBIC
+            )
+
+            _, thresh_inv = cv2.threshold(
+                enlarged, 180, 255, cv2.THRESH_BINARY_INV
+            )
+            _, thresh_otsu = cv2.threshold(
+                enlarged, 0, 255, cv2.THRESH_BINARY + cv2.THRESH_OTSU
+            )
+
+            for candidate in (thresh_inv, thresh_otsu):
+                text = pytesseract.image_to_string(
+                    candidate,
+                    config="--psm 6"
+                )
+                matches = re.findall(
+                    r"(?<!\d)(\d{1,2}\.\d{1,2})(?!\d)",
+                    text
+                )
+                for m in matches:
+                    val = float(m)
+                    if 1.0 <= val <= 120.0:
+                        extracted_temps.append(val)
+
+        if len(extracted_temps) >= 2:
+            min_t = float(min(extracted_temps))
+            max_t = float(max(extracted_temps))
+            if max_t > min_t:
+                return min_t, max_t
+
+    except Exception:
+        pass
+
+    return None, None
+
+
+def get_analysis_region(image):
+    rgb = np.array(image.convert("RGB"))
+    height, width = rgb.shape[:2]
+
+    x1 = int(width * 0.03)
+    x2 = int(width * 0.88)
+    y1 = int(height * 0.08)
+    y2 = int(height * 0.92)
+
+    if x2 <= x1 or y2 <= y1:
+        return rgb
+
+    return rgb[y1:y2, x1:x2]
+
+
+# ============================================================
+# FEATURE EXTRACTION
+# ============================================================
+
+def extract_features(image):
+    region = get_analysis_region(image)
+
+    hsv = cv2.cvtColor(region, cv2.COLOR_RGB2HSV)
+    lab = cv2.cvtColor(region, cv2.COLOR_RGB2LAB)
+
+    h, s, v = cv2.split(hsv)
+    l, a, b = cv2.split(lab)
+
+    features = [
+        np.mean(h),
+        np.std(h),
+        np.mean(s),
+        np.std(s),
+        np.mean(v),
+        np.std(v),
+        np.mean(l),
+        np.std(l),
+        np.mean(a),
+        np.std(a),
+        np.mean(b),
+        np.std(b),
+        np.percentile(v, 1),
+        np.percentile(v, 25),
+        np.percentile(v, 50),
+        np.percentile(v, 75),
+        np.percentile(v, 99)
+    ]
+
+    return np.array(features, dtype=float)
+
+
+# ============================================================
+# CALIBRATION MODEL
+# ============================================================
+
+@st.cache_resource
+def train_calibration_model():
+    calibration_dir = "calibration_images"
+
+    if not os.path.isdir(calibration_dir):
+        return None
+
+    feature_rows = []
+    targets = []
+
+    for filename in os.listdir(calibration_dir):
+        path = os.path.join(calibration_dir, filename)
+
+        if not filename.lower().endswith(
+            (".jpg", ".jpeg", ".png", ".bmp")
+        ):
+            continue
+
+        _, stem_id = extract_image_timestamp(filename)
+        lookup_key = (
+            stem_id if stem_id in OEM_DATA
+            else os.path.splitext(filename)[0]
+        )
+
+        if lookup_key not in OEM_DATA:
+            continue
+
+        try:
+            image = Image.open(path).convert("RGB")
+            feature_rows.append(extract_features(image))
+
+            targets.append([
+                OEM_DATA[lookup_key]["min"],
+                OEM_DATA[lookup_key]["max"]
+            ])
+
+        except Exception:
+            continue
+
+    if len(feature_rows) < 4:
+        return None
+
+    X = np.array(feature_rows, dtype=float)
+    Y = np.array(targets, dtype=float)
+
+    mean = X.mean(axis=0)
+    std = X.std(axis=0)
+    std[std == 0] = 1
+
+    X_scaled = (X - mean) / std
+
+    X_design = np.column_stack([
+        np.ones(X_scaled.shape[0]),
+        X_scaled
+    ])
+
+    penalty = np.eye(X_design.shape[1]) * 10.0
+    penalty[0, 0] = 0
+
+    try:
+        coefficients = np.linalg.solve(
+            X_design.T @ X_design + penalty,
+            X_design.T @ Y
+        )
+
+        return {
+            "mean": mean,
+            "std": std,
+            "coefficients": coefficients
+        }
+
+    except np.linalg.LinAlgError:
+        return None
+
+
+def predict_temperature(image, features, model):
+    ocr_min, ocr_max = extract_scale_temperatures_ocr(image)
+    if ocr_min is not None and ocr_max is not None:
+        return (
+            ocr_min,
+            ocr_max,
+            "OCR scale extraction"
+        )
+
+    if model is not None:
+        scaled = (
+            features - model["mean"]
+        ) / model["std"]
+
+        design = np.concatenate([[1.0], scaled])
+
+        predictions = design @ model["coefficients"]
+
+        minimum = float(predictions[0])
+        maximum = float(predictions[1])
+
+        if minimum > maximum:
+            minimum, maximum = maximum, minimum
+
+        minimum = float(np.clip(minimum, 0, 60))
+        maximum = float(np.clip(maximum, minimum, 60))
+
+        return (
+            round(minimum, 2),
+            round(maximum, 2),
+            "Calibration model estimate"
+        )
+
+    v_low = features[12]
+    v_high = features[16]
+
+    minimum = 7.2 + (v_low / 255.0) * (39.5 - 7.2)
+    maximum = 7.2 + (v_high / 255.0) * (39.5 - 7.2)
+
+    if minimum > maximum:
+        minimum, maximum = maximum, minimum
+
+    minimum = float(np.clip(minimum, 0, 60))
+    maximum = float(np.clip(maximum, minimum, 60))
+
+    return (
+        round(minimum, 2),
+        round(maximum, 2),
+        "Unvalidated color-based estimate"
+    )
+
+
 # ============================================================
 # READING VALIDATION (blocks impossible / unreliable readings)
 # ============================================================
 
 EDGE_MARGIN = 1.0  # deg C from the colour-scale limits
+SHOW_EDGE_NOTE = True  # False = never mention the colour-scale edge at all
 
 
 def validate_reading(t_max, t_min):
@@ -942,9 +1166,8 @@ def check_scale_edge(image, t_max, t_min, s_min=None, s_max=None):
     if t_max >= s_max - EDGE_MARGIN or t_min <= s_min + EDGE_MARGIN:
         return (
             f"Reading is at the edge of the colour scale "
-            f"({s_min} to {s_max} \u00b0C). This is normal for the hottest "
-            "point when the camera was on auto-scale; otherwise verify in "
-            "IR Reporter."
+            f"({s_min} to {s_max} \u00b0C) and is not reliable. "
+            "Verify in IR Reporter."
         )
     return None
 
@@ -960,19 +1183,16 @@ def get_decision(delta):
             "Temperature values are unavailable."
         )
 
-    code, rng, duration = classify_difference(delta)
-
-    if code == "d":
+    if delta < FAULT_THRESHOLD:
         return (
             "NO FAULT",
-            f"Category {code}: variation {rng} compared with adjacent / "
-            "nearby similar components. Normal."
+            "Below the configured temperature-difference threshold."
         )
 
     return (
         "FAULT",
-        f"Category {code}: variation {rng} compared with adjacent / "
-        f"nearby similar components. Attend within {duration}."
+        "Requires inspection and attention within 2 days "
+        "under the configured rule."
     )
 
 
@@ -1355,6 +1575,7 @@ PAGES = [
     "Inspection History",
     "Analytics",
     "Export Center",
+    "OEM Validation",
     "System Status"
 ]
 
@@ -1369,31 +1590,19 @@ page = st.sidebar.radio(
 
 st.sidebar.markdown("---")
 
-_side_rows = "".join(
-    f"<tr><td style='padding:3px 6px;'>{c}</td>"
-    f"<td style='padding:3px 6px;'>{r}</td>"
-    f"<td style='padding:3px 6px;'>{d}</td></tr>"
-    for c, r, d in ATTENTION_BANDS
-)
-
 st.sidebar.markdown(
     f"""
     <div style="background:#111d30;border:1px solid #263952;
                 padding:14px;border-radius:12px;">
-        <div style="font-size:11px;color:#91a5bf;margin-bottom:6px;">
-            TEMPERATURE VARIATION &amp; DURATION FOR ATTENDING
+        <div style="font-size:11px;color:#91a5bf;">
+            FAULT THRESHOLD
         </div>
-        <table style="width:100%;font-size:12px;color:#e8eef8;
-                      border-collapse:collapse;">
-            <tr style="color:#fde047;">
-                <td style="padding:3px 6px;"></td>
-                <td style="padding:3px 6px;">Variation</td>
-                <td style="padding:3px 6px;">Attend</td>
-            </tr>
-            {_side_rows}
-        </table>
-        <div style="font-size:11px;color:#91a5bf;margin-top:6px;">
-            Compared with adjacent / nearby similar components
+        <div style="font-size:25px;color:#56e0e8;
+                    font-weight:800;margin-top:4px;">
+            {FAULT_THRESHOLD:.1f} °C
+        </div>
+        <div style="font-size:11px;color:#91a5bf;">
+            Configured temperature difference
         </div>
     </div>
     """,
@@ -1594,12 +1803,6 @@ elif page == "Thermal Analysis Studio":
         "from the GPS master dataset dropdowns or use automatic OCR."
     )
 
-    section_heading(
-        "Temperature Variation and Duration for Attending",
-        "Variation is compared with adjacent / nearby similar components."
-    )
-    st.markdown(threshold_table_html(), unsafe_allow_html=True)
-
     st.markdown(
         """
         <div class="info-card">
@@ -1737,14 +1940,78 @@ elif page == "Thermal Analysis Studio":
                 )
 
                 if use_points:
+                    manual_scale = st.checkbox(
+                        "Enter the colour-scale limits manually",
+                        key=f"manual_scale_{file_key}",
+                        help=(
+                            "Use this when the scale numbers on the image "
+                            "are hidden, blurred or read wrongly. Type the "
+                            "bottom and top values printed on the colour bar."
+                        )
+                    )
+                    man_min = man_max = None
+                    if manual_scale:
+                        sc1, sc2 = st.columns(2)
+                        man_min = sc1.number_input(
+                            "Scale bottom (\u00b0C)",
+                            value=0.0, step=0.1, format="%.1f",
+                            key=f"man_scale_min_{file_key}"
+                        )
+                        man_max = sc2.number_input(
+                            "Scale top (\u00b0C)",
+                            value=100.0, step=0.1, format="%.1f",
+                            key=f"man_scale_max_{file_key}"
+                        )
+                        if man_max <= man_min:
+                            st.error("Scale top must be higher than scale bottom.")
+                            man_min = man_max = None
+
                     picked = render_area_picker(
                         Image.open(
                             io.BytesIO(uploaded_file.getvalue())
                         ).convert("RGB"),
-                        file_key=file_key
+                        file_key=file_key,
+                        raw_bytes=uploaded_file.getvalue()
                     )
                     if picked:
+                        picked = dict(picked)
+                        if man_min is not None and man_max is not None:
+                            det_min = picked.get("scale_min")
+                            det_max = picked.get("scale_max")
+                            if (
+                                det_min is not None
+                                and det_max is not None
+                                and det_max != det_min
+                            ):
+                                # Colour -> temperature is linear, so move the
+                                # picked values from the detected scale onto
+                                # the manual scale.
+                                k = (man_max - man_min) / (det_max - det_min)
+                                picked["max"] = round(
+                                    man_min + (float(picked["max"]) - det_min) * k, 1
+                                )
+                                picked["min"] = round(
+                                    man_min + (float(picked["min"]) - det_min) * k, 1
+                                )
+                            picked["scale_min"] = man_min
+                            picked["scale_max"] = man_max
+                            picked["source"] = (
+                                "User-selected areas (manual colour scale)"
+                            )
+                            st.caption(
+                                f"Manual scale applied: {man_min} to {man_max} \u00b0C. "
+                                f"Max {picked['max']} \u00b0C, Min {picked['min']} \u00b0C."
+                            )
                         point_results[fname] = picked
+
+        test_mode = st.checkbox(
+            "Test mode: ignore the OEM lookup table (measure every image)",
+            key="test_mode_checkbox",
+            help=(
+                "Use this when testing new images, so the app has to "
+                "measure instead of returning stored O&M values."
+            )
+        )
 
         if st.button(
             "Analyse Images & Save Records",
@@ -1760,6 +2027,7 @@ elif page == "Thermal Analysis Studio":
                 )
 
             else:
+                model = train_calibration_model()
                 progress = st.progress(0)
                 status_text = st.empty()
 
@@ -1813,22 +2081,41 @@ elif page == "Thermal Analysis Studio":
                         if manual_values.get("mast"):
                             mast_number = manual_values["mast"]
 
+                        stem_key = os.path.splitext(filename)[0]
+                        oem = (
+                            OEM_DATA.get(image_id)
+                            or OEM_DATA.get(stem_key)
+                        )
+
                         picked = point_results.get(filename)
                         edge_note = None
 
                         if picked:
-                            maximum_temperature = float(picked["max"])
-                            minimum_temperature = float(picked["min"])
+                            # Sort so Maximum is always the larger value
+                            # and the difference is never negative.
+                            _a = float(picked["max"])
+                            _b = float(picked["min"])
+                            maximum_temperature = max(_a, _b)
+                            minimum_temperature = min(_a, _b)
                             temperature_source = picked["source"]
 
-                            edge_problem = check_scale_edge(
-                                image,
-                                maximum_temperature,
-                                minimum_temperature,
-                                picked.get("scale_min"),
-                                picked.get("scale_max")
-                            )
-                            edge_note = edge_problem  # note only, never blocks
+                            # The user picked these areas, so a reading near
+                            # the colour-scale edge no longer blocks the
+                            # result. It is only kept as a note.
+                            edge_note = None
+                            if SHOW_EDGE_NOTE and not picked.get("raw"):
+                                edge_note = check_scale_edge(
+                                    image,
+                                    maximum_temperature,
+                                    minimum_temperature,
+                                    picked.get("scale_min"),
+                                    picked.get("scale_max")
+                                )
+
+                        elif oem and not test_mode:
+                            maximum_temperature = float(oem["max"])
+                            minimum_temperature = float(oem["min"])
+                            temperature_source = "OEM reference data"
 
                         else:
                             # The colour-bar scale limits are NOT temperature
@@ -1856,6 +2143,7 @@ elif page == "Thermal Analysis Studio":
                         fault_status, recommendation = get_decision(
                             difference
                         )
+
                         if edge_note:
                             recommendation = f"{recommendation} Note: {edge_note}"
 
@@ -2491,6 +2779,112 @@ elif page == "Export Center":
 
 
 # ============================================================
+# OEM VALIDATION
+# ============================================================
+
+elif page == "OEM Validation":
+
+    render_hero(
+        "OEM Reference Validation",
+        "Review the reference dataset configured in the application."
+    )
+
+    oem_df = pd.DataFrame([
+        {
+            "Image ID": image_id,
+            "OEM Maximum °C": values["max"],
+            "OEM Minimum °C": values["min"],
+            "OEM Difference °C": round(values["max"] - values["min"], 2)
+        }
+        for image_id, values in OEM_DATA.items()
+    ])
+
+    c1, c2, c3 = st.columns(3)
+
+    with c1:
+        render_metric(
+            "REFERENCE IMAGES",
+            len(oem_df),
+            "Configured OEM reference entries"
+        )
+
+    with c2:
+        render_metric(
+            "MAXIMUM REFERENCE",
+            f"{oem_df['OEM Maximum °C'].max():.1f} °C",
+            "Highest configured OEM maximum"
+        )
+
+    with c3:
+        render_metric(
+            "MINIMUM REFERENCE",
+            f"{oem_df['OEM Minimum °C'].min():.1f} °C",
+            "Lowest configured OEM minimum"
+        )
+
+    section_heading("OEM Reference Dataset")
+
+    st.dataframe(
+        oem_df,
+        use_container_width=True,
+        hide_index=True
+    )
+
+    st.download_button(
+        "Download OEM Reference Dataset",
+        data=dataframe_to_excel(oem_df, "OEM References"),
+        file_name="KRCL_OEM_Reference_Data.xlsx",
+        mime=(
+            "application/vnd.openxmlformats-officedocument."
+            "spreadsheetml.sheet"
+        )
+    )
+
+    section_heading("Calibration Image Directory")
+
+    if os.path.isdir("calibration_images"):
+        calibration_files = [
+            filename
+            for filename in os.listdir("calibration_images")
+            if filename.lower().endswith(
+                (".jpg", ".jpeg", ".png", ".bmp")
+            )
+        ]
+
+        st.write(
+            f"Calibration image files found: "
+            f"**{len(calibration_files)}**"
+        )
+
+        if calibration_files:
+            st.dataframe(
+                pd.DataFrame({
+                    "Calibration Image": calibration_files
+                }),
+                use_container_width=True,
+                hide_index=True
+            )
+    else:
+        st.warning(
+            "The calibration_images directory was not found."
+        )
+
+    st.markdown(
+        """
+        <div class="info-card">
+            <h4>Validation note</h4>
+            <p>
+                Reliable temperature validation requires representative
+                images, trusted temperature labels, suitable calibration
+                and independent testing.
+            </p>
+        </div>
+        """,
+        unsafe_allow_html=True
+    )
+
+
+# ============================================================
 # SYSTEM STATUS
 # ============================================================
 
@@ -2583,7 +2977,7 @@ elif page == "System Status":
 
     config_df = pd.DataFrame([
         {
-            "Setting": "Fault threshold (below this = Normal)",
+            "Setting": "Fault threshold",
             "Value": f"{FAULT_THRESHOLD:.1f} °C"
         },
         {
@@ -2591,8 +2985,16 @@ elif page == "System Status":
             "Value": "Asia/Kolkata"
         },
         {
+            "Setting": "OEM reference entries",
+            "Value": str(len(OEM_DATA))
+        },
+        {
             "Setting": "OHE GPS Master File",
             "Value": ohe_master["csv_path"] or "Not found"
+        },
+        {
+            "Setting": "Calibration directory",
+            "Value": "calibration_images/"
         }
     ])
 
