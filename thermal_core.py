@@ -12,11 +12,18 @@ predict_temperature(). Key changes:
 5. Removes the hard-coded 7.2 / 39.5 fallback and returns a confidence
    flag so unreliable results are never silently saved as fact.
 
+Radiometric reader: camera JPEGs from this IR camera carry a raw 16-bit
+value for every pixel (APP4 segments) plus a raw->temperature lookup table
+(APP3) and a header (APP2). read_radiometric_map() decodes them so the app
+can use REAL temperatures instead of guessing from colours. If the file has
+no such data the old colour method is used as before.
+
 Change in this version: the 3x3 median blur before palette matching was
 removed, because it erased 1-2 pixel hot spots on thin wires.
 """
 
 import re
+import struct
 from collections import Counter
 
 import cv2
@@ -384,10 +391,101 @@ def region_stats(tmap, roi=None):
 
 
 # ------------------------------------------------------------
+# 3b. Real temperatures embedded in the camera JPEG
+# ------------------------------------------------------------
+def _jpeg_segments(data):
+    """List of (marker, payload) for the JPEG header segments."""
+    if data[:2] != b"\xff\xd8":
+        return []
+    segs, i = [], 2
+    while i + 4 <= len(data) and data[i] == 0xFF:
+        m = data[i + 1]
+        if m == 0xDA:  # start of scan: image data follows
+            break
+        length = int.from_bytes(data[i + 2:i + 4], "big")
+        segs.append((m, data[i + 4:i + 2 + length]))
+        i += 2 + length
+    return segs
+
+
+def read_radiometric_map(raw_bytes):
+    """
+    Decode the temperature data stored inside a camera JPEG.
+
+    Returns a dict {tmap, width, height, t_max, t_min} where tmap is a
+    float32 array of degrees C (one value per pixel, same size as the
+    picture), or None when the file has no usable embedded data.
+
+    How it works (checked on four camera files):
+      APP2 "640*480-PSZ" : header. Holds max/min temperature (x10) and the
+                           pixel position of each.
+      APP3               : lookup table, 16384 values (x10 degC).
+      APP4 (several)     : raw 16-bit value for each pixel.
+    The raw values are tied to the lookup table with two anchor points
+    taken from the header (hottest and coldest pixel), then every pixel is
+    converted through the table.
+    """
+    try:
+        segs = _jpeg_segments(raw_bytes)
+        app2 = [p for m, p in segs if m == 0xE2]
+        app3 = [p for m, p in segs if m == 0xE3]
+        app4 = b"".join(p for m, p in segs if m == 0xE4)
+        if not app2 or not app3 or not app4:
+            return None
+
+        head = re.match(rb"(\d+)\*(\d+)-PSZ\x00", app2[0])
+        if not head:
+            return None
+        width, height = int(head.group(1)), int(head.group(2))
+        if len(app4) != width * height * 2 or len(app3[0]) < 2 * 1024:
+            return None
+
+        fields = struct.unpack("<6i", app2[0][16:16 + 24])
+        t_max, mx, my, t_min, nx, ny = (
+            fields[0] / 10.0, fields[1], fields[2],
+            fields[3] / 10.0, fields[4], fields[5],
+        )
+        if not (t_max > t_min and 0 <= mx < width and 0 <= nx < width
+                and 0 <= my < height and 0 <= ny < height):
+            return None
+
+        raw = np.frombuffer(app4, dtype="<u2").reshape(height, width)
+        raw = raw.astype(np.float64)
+        # Sanity: the header's hottest / coldest pixels must be the real
+        # extremes of the raw data (true for every file checked).
+        if raw[my, mx] < raw.max() - 5 or raw[ny, nx] > raw.min() + 5:
+            return None
+
+        lut = np.frombuffer(app3[0], dtype="<i2").astype(np.float64) / 10.0
+        hit_min = np.nonzero(np.round(lut * 10) == round(t_min * 10))[0]
+        hit_max = np.nonzero(np.round(lut * 10) == round(t_max * 10))[0]
+        if hit_min.size == 0 or hit_max.size == 0:
+            return None
+        idx_min, idx_max = float(hit_min.mean()), float(hit_max.mean())
+
+        raw_span = raw[my, mx] - raw[ny, nx]
+        if raw_span <= 0 or idx_max <= idx_min:
+            return None
+
+        idx = idx_min + (raw - raw[ny, nx]) * (idx_max - idx_min) / raw_span
+        tmap = np.interp(idx, np.arange(len(lut)), lut).astype(np.float32)
+        return {
+            "tmap": tmap, "width": width, "height": height,
+            "t_max": float(tmap.max()), "t_min": float(tmap.min()),
+        }
+    except Exception:
+        return None
+
+
+# ------------------------------------------------------------
 # 4. Public entry point
 # ------------------------------------------------------------
-def analyze_thermal_image(pil_image):
+def analyze_thermal_image(pil_image, raw_bytes=None):
     """
+    raw_bytes: the ORIGINAL camera JPEG file bytes (optional). When given
+    and the file holds embedded temperature data, real temperatures are
+    used and the colour method is skipped.
+
     Returns a dict:
       min, max      - scale limits read from the colour bar (OCR)
       hot_max       - hottest real pixel found via palette mapping
@@ -396,6 +494,25 @@ def analyze_thermal_image(pil_image):
       source        - text label for the UI / database
       warnings      - list of strings
     """
+    if raw_bytes:
+        radio = read_radiometric_map(raw_bytes)
+        if radio is not None and pil_image.size == (
+            radio["width"], radio["height"]
+        ):
+            return {
+                "min": round(radio["t_min"], 1),
+                "max": round(radio["t_max"], 1),
+                "hot_max": round(radio["t_max"], 1),
+                "cold_min": round(radio["t_min"], 1),
+                "confidence": 1.0,
+                "scale_min": round(radio["t_min"], 1),
+                "scale_max": round(radio["t_max"], 1),
+                "source": "Embedded radiometric data (real temperatures)",
+                "warnings": [],
+                "raw": True,
+                "_tmap": radio["tmap"],
+            }
+
     rgb = np.array(pil_image.convert("RGB"))
     warnings = []
 
