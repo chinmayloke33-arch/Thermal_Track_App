@@ -1970,8 +1970,7 @@ elif page == "Thermal Analysis Studio":
                         Image.open(
                             io.BytesIO(uploaded_file.getvalue())
                         ).convert("RGB"),
-                        file_key=file_key,
-                        raw_bytes=uploaded_file.getvalue()
+                        file_key=file_key
                     )
                     if picked:
                         picked = dict(picked)
