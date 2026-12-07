@@ -6,6 +6,10 @@ instead of clicking single points.
   Minimum area A -> hottest value inside the rectangle (IR Reporter rule)
   Minimum area B -> optional second reference, the higher one is used
 
+Enhanced view (display only): redraws the picture from the temperature map
+with an adjustable range so wires and clamps are easier to tell apart.
+It never changes the readings.
+
 Requires:  streamlit-image-coordinates >= 0.2.0   (click_and_drag support)
            e.g. in requirements.txt:  streamlit-image-coordinates>=0.2.0
 
@@ -50,6 +54,24 @@ def area_temperature(tmap, box, mode="max"):
     return float(np.median(v))
 
 
+def enhanced_view(rgb, tmap, lo, hi):
+    """Display only: recolour the picture from the temperature map.
+
+    Pixels that have a temperature are recoloured with the chosen range.
+    Text, the colour bar and camera markers (NaN in tmap) keep their
+    original pixels. The readings are NOT taken from this picture.
+    """
+    norm = np.clip((tmap - lo) / (hi - lo), 0, 1)
+    u8 = (np.nan_to_num(norm) * 255).astype(np.uint8)
+    col = cv2.cvtColor(
+        cv2.applyColorMap(u8, cv2.COLORMAP_INFERNO), cv2.COLOR_BGR2RGB
+    )
+    out = rgb.copy()
+    valid = ~np.isnan(tmap)
+    out[valid] = col[valid]
+    return out
+
+
 def _empty():
     return {"max": None, "minA": None, "minB": None,
             "barTop": None, "barBot": None, "last": None}
@@ -86,44 +108,17 @@ def render_area_picker(pil_image, file_key):
     res = ss[f"{k}_res"]
     tmap = res.get("_tmap")
 
-    auto_ok = tmap is not None
+    manual = tmap is None
     override = False
-    if auto_ok:
-        override = st.checkbox(
-            "Enter the colour scale manually (override the automatic scale)",
-            key=f"{k}_override",
-            help=(
-                "Use this when the automatic scale is wrong. Type the "
-                "limits printed on the image, then click the middle of the "
-                "colour bar at its TOP end and BOTTOM end."
-            ),
-        )
-
-    manual = (not auto_ok) or override
     if manual:
-        if auto_ok:
-            st.info(
-                "Manual scale: enter the limits printed on the image, then "
-                "click the middle of the colour bar at its TOP end and "
-                "BOTTOM end."
-            )
-        else:
-            st.warning(
-                "The colour bar was not detected automatically. Enter the "
-                "scale limits shown on the image, then click the middle of "
-                "the colour bar at its TOP end and BOTTOM end."
-            )
+        st.warning(
+            "The colour bar was not detected automatically. Enter the "
+            "scale limits shown on the image, then click the middle of "
+            "the colour bar at its TOP end and BOTTOM end."
+        )
         m1, m2 = st.columns(2)
-        txt_max = m1.text_input(
-            "Scale top (max) °C", key=f"{k}_smax",
-            value=str(res["max"]) if auto_ok and res.get("max") is not None
-            else ""
-        )
-        txt_min = m2.text_input(
-            "Scale bottom (min) °C", key=f"{k}_smin",
-            value=str(res["min"]) if auto_ok and res.get("min") is not None
-            else ""
-        )
+        txt_max = m1.text_input("Scale top (max) °C", key=f"{k}_smax")
+        txt_min = m2.text_input("Scale bottom (min) °C", key=f"{k}_smin")
         try:
             sc_max, sc_min = float(txt_max), float(txt_min)
         except ValueError:
@@ -135,6 +130,33 @@ def render_area_picker(pil_image, file_key):
             f"Scale read: {res['min']} to {res['max']} °C "
             f"({res['source']})"
         )
+        override = st.checkbox(
+            "Enter the colour-scale limits manually (if the read scale is wrong)",
+            key=f"{k}_override",
+        )
+        if override:
+            o1, o2 = st.columns(2)
+            ov_max = o1.number_input(
+                "Scale top (max) °C", value=float(res["max"]),
+                step=0.1, format="%.1f", key=f"{k}_ov_max",
+            )
+            ov_min = o2.number_input(
+                "Scale bottom (min) °C", value=float(res["min"]),
+                step=0.1, format="%.1f", key=f"{k}_ov_min",
+            )
+            if ov_max <= ov_min:
+                st.error("Scale top must be higher than scale bottom.")
+                override = False
+            else:
+                # Colour -> temperature is linear between the scale limits,
+                # so move the detected map onto the typed limits.
+                span = float(res["max"]) - float(res["min"])
+                if span > 0:
+                    tmap = (
+                        ov_min
+                        + (tmap - float(res["min"]))
+                        * ((ov_max - ov_min) / span)
+                    )
 
     target = st.radio(
         "Draw on the image (click and drag) to set:",
@@ -154,7 +176,21 @@ def render_area_picker(pil_image, file_key):
     rgb = np.array(pil_image.convert("RGB"))
     H, W = rgb.shape[:2]
     scale = DISPLAY_WIDTH / W
-    disp = cv2.resize(rgb, (DISPLAY_WIDTH, int(H * scale)))
+    view = rgb
+    if tmap is not None and np.isfinite(tmap).any():
+        if st.checkbox(
+            "Enhanced view (display only, readings unchanged)",
+            key=f"{k}_enh",
+        ):
+            t0, t1 = float(np.nanmin(tmap)), float(np.nanmax(tmap))
+            if t1 > t0:
+                lo, hi = st.slider(
+                    "Display range °C", t0, t1, (t0, t1),
+                    step=0.1, key=f"{k}_rng",
+                )
+                if hi > lo:
+                    view = enhanced_view(rgb, tmap, lo, hi)
+    disp = cv2.resize(view, (DISPLAY_WIDTH, int(H * scale)))
     colours = {"max": (255, 40, 40), "minA": (40, 160, 255),
                "minB": (40, 255, 160),
                "barTop": (255, 220, 0), "barBot": (255, 220, 0)}
@@ -213,6 +249,8 @@ def render_area_picker(pil_image, file_key):
             return None
         tmap = mres["_tmap"]
         scale_lo, scale_hi = sc_min, sc_max
+    elif override:
+        scale_lo, scale_hi = ov_min, ov_max
     else:
         scale_lo, scale_hi = res["min"], res["max"]
 
@@ -255,11 +293,12 @@ def render_area_picker(pil_image, file_key):
                  or t_min <= scale_lo + EDGE_MARGIN)):
         st.warning(
             f"A reading is at the edge of the colour scale "
-            f"({scale_lo} to {scale_hi} °C). This is normal for the "
-            "hottest point on an auto-scaled image; otherwise verify in "
-            "IR Reporter."
+            f"({scale_lo} to {scale_hi} °C) and is not reliable. "
+            "Verify in IR Reporter."
         )
 
     return {"max": round(t_max, 1), "min": round(t_min, 1), "delta": delta,
             "scale_min": scale_lo, "scale_max": scale_hi,
-            "source": "User-selected areas (colour-scale mapped)"}
+            "source": ("User-selected areas (manual colour scale)"
+                       if (not manual and override)
+                       else "User-selected areas (colour-scale mapped)")}
