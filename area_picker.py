@@ -27,7 +27,7 @@ from streamlit_image_coordinates import streamlit_image_coordinates
 from thermal_core import analyze_thermal_image, analyze_with_manual_bar
 
 DISPLAY_WIDTH = 700
-MAX_PERCENTILE = 99.5   # use 100 for the absolute hottest pixel
+MAX_PERCENTILE = 100    # absolute hottest pixel in the box (matches OEM)
 MIN_BOX = 8             # a plain click becomes a box of +/- this many px
 MIN_VALID_PIXELS = 10   # fewer valid pixels in the box -> ask to redraw
 EDGE_MARGIN = 1.0       # deg C from the colour-scale limits
