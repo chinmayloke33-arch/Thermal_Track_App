@@ -58,8 +58,10 @@ def enhanced_view(rgb, tmap, lo, hi):
     """Display only: recolour the picture from the temperature map.
 
     Pixels that have a temperature are recoloured with the chosen range.
-    Text, the colour bar and camera markers (NaN in tmap) keep their
-    original pixels. The readings are NOT taken from this picture.
+    With the colour method, text, the colour bar and camera markers (NaN
+    in tmap) keep their original pixels. With embedded radiometric data
+    every pixel has a temperature, so the whole picture is redrawn
+    cleanly. The readings are NOT taken from this picture.
     """
     norm = np.clip((tmap - lo) / (hi - lo), 0, 1)
     u8 = (np.nan_to_num(norm) * 255).astype(np.uint8)
@@ -95,7 +97,7 @@ def _to_box(click, W, H):
             min(W, int(x2)), min(H, int(y2)))
 
 
-def render_area_picker(pil_image, file_key):
+def render_area_picker(pil_image, file_key, raw_bytes=None):
     ss = st.session_state
     k = f"ap_{file_key}"
     ss.setdefault(k, _empty())
@@ -104,7 +106,7 @@ def render_area_picker(pil_image, file_key):
     # Temperature map is computed once per image
     if f"{k}_res" not in ss:
         with st.spinner("Reading colour scale..."):
-            ss[f"{k}_res"] = analyze_thermal_image(pil_image)
+            ss[f"{k}_res"] = analyze_thermal_image(pil_image, raw_bytes)
     res = ss[f"{k}_res"]
     tmap = res.get("_tmap")
 
@@ -130,9 +132,13 @@ def render_area_picker(pil_image, file_key):
             f"Scale read: {res['min']} to {res['max']} °C "
             f"({res['source']})"
         )
-        override = st.checkbox(
-            "Enter the colour-scale limits manually (if the read scale is wrong)",
-            key=f"{k}_override",
+        # With real embedded temperatures there is no colour scale to fix
+        override = (
+            False if res.get("raw") else st.checkbox(
+                "Enter the colour-scale limits manually "
+                "(if the read scale is wrong)",
+                key=f"{k}_override",
+            )
         )
         if override:
             o1, o2 = st.columns(2)
@@ -288,7 +294,8 @@ def render_area_picker(pil_image, file_key):
             "The Minimum looks like cold background. Draw Minimum area A "
             "over a healthy wire."
         )
-    if (scale_lo is not None and scale_hi is not None
+    if (not res.get("raw")
+            and scale_lo is not None and scale_hi is not None
             and (t_max >= scale_hi - EDGE_MARGIN
                  or t_min <= scale_lo + EDGE_MARGIN)):
         st.warning(
@@ -299,6 +306,9 @@ def render_area_picker(pil_image, file_key):
 
     return {"max": round(t_max, 1), "min": round(t_min, 1), "delta": delta,
             "scale_min": scale_lo, "scale_max": scale_hi,
-            "source": ("User-selected areas (manual colour scale)"
+            "raw": bool(res.get("raw")),
+            "source": ("User-selected areas (embedded radiometric data)"
+                       if res.get("raw")
+                       else "User-selected areas (manual colour scale)"
                        if (not manual and override)
                        else "User-selected areas (colour-scale mapped)")}
