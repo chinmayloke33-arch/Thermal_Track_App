@@ -11,6 +11,9 @@ predict_temperature(). Key changes:
    app can report the true hottest spot, not just the scale limits.
 5. Removes the hard-coded 7.2 / 39.5 fallback and returns a confidence
    flag so unreliable results are never silently saved as fact.
+
+Change in this version: the 3x3 median blur before palette matching was
+removed, because it erased 1-2 pixel hot spots on thin wires.
 """
 
 import re
@@ -332,7 +335,8 @@ def pixel_temperature_map(rgb, palette, t_min, t_max, bar, thermal_box=None):
     step = max(1, n // 128)
     pal_s, temps_s = pal_lab[::step], temps[::step]
 
-    img_lab = cv2.cvtColor(cv2.medianBlur(rgb, 3), cv2.COLOR_RGB2LAB).astype(np.float32)
+    # No median blur here: it erased 1-2 pixel hot spots on thin wires.
+    img_lab = cv2.cvtColor(rgb, cv2.COLOR_RGB2LAB).astype(np.float32)
     h, w = img_lab.shape[:2]
     flat = img_lab.reshape(-1, 3)
 
@@ -355,7 +359,7 @@ def pixel_temperature_map(rgb, palette, t_min, t_max, bar, thermal_box=None):
         bx1, by1, bx2, by2 = thermal_box
         mask[:] = False
         mask[by1:by2, bx1:bx2] = True
-    mask[y1 - 4:y2 + 4, x1 - 4:x2 + 4] = False
+    mask[max(0, y1 - 4):y2 + 4, max(0, x1 - 4):x2 + 4] = False
     tmap[~mask] = np.nan
     return tmap
 
