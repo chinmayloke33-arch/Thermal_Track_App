@@ -12,8 +12,8 @@ import html
 import psycopg2
 import pytesseract
 
-from thermal_core_v2 import analyze_thermal_image
-from area_picker_v2 import render_area_picker
+from thermal_core import analyze_thermal_image
+from area_picker import render_area_picker
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
