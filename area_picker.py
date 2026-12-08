@@ -6,6 +6,12 @@ instead of clicking single points.
   Minimum area A -> hottest value inside the rectangle (IR Reporter rule)
   Minimum area B -> optional second reference, the higher one is used
 
+Moving pointer: a small custom picture widget (plain HTML/JS, written to a
+temp folder at start-up) shows a crosshair that follows the mouse, the
+temperature under it, and while dragging a live box with the hottest pixel
+inside it. If it cannot load, tick "Simple selection mode" to use the
+standard click widget instead.
+
 Enhanced view (display only): redraws the picture from the temperature map
 with an adjustable range so wires and clamps are easier to tell apart.
 It never changes the readings.
@@ -19,9 +25,14 @@ Usage in Appcure.py (same return value as render_point_picker):
     result = render_area_picker(image, file_key=file_key)
 """
 
+import base64
+import os
+import tempfile
+
 import cv2
 import numpy as np
 import streamlit as st
+import streamlit.components.v1 as components
 from streamlit_image_coordinates import streamlit_image_coordinates
 
 from thermal_core import analyze_thermal_image, analyze_with_manual_bar
@@ -31,6 +42,180 @@ MAX_PERCENTILE = 100    # absolute hottest pixel in the box (matches OEM)
 MIN_BOX = 8             # a plain click becomes a box of +/- this many px
 MIN_VALID_PIXELS = 10   # fewer valid pixels in the box -> ask to redraw
 EDGE_MARGIN = 1.0       # deg C from the colour-scale limits
+
+
+_CANVAS_HTML = r"""<!doctype html>
+<html><head><meta charset="utf-8">
+<style>
+html,body{margin:0;padding:0;background:transparent;overflow:hidden}
+canvas{display:block;touch-action:none;cursor:crosshair}
+</style></head>
+<body><canvas id="c"></canvas>
+<script>
+(function(){
+var cv=document.getElementById("c"), ctx=cv.getContext("2d");
+var args=null, img=new Image(), imgReady=false, imgSrc="", tempsSrc=null;
+var W=0,H=0,dpr=window.devicePixelRatio||1;
+var temps=null, tw=0, th=0;
+var hover=null, dragStart=null, dragNow=null, seq=0, raf=0;
+
+function send(type,data){
+  window.parent.postMessage(Object.assign({isStreamlitMessage:true,type:type},data),"*");
+}
+function decodeTemps(b64){
+  var bin=atob(b64), n=bin.length, u=new Uint8Array(n);
+  for(var i=0;i<n;i++) u[i]=bin.charCodeAt(i);
+  return new Int16Array(u.buffer);
+}
+function pos(e){
+  var r=cv.getBoundingClientRect();
+  return {x:(e.clientX-r.left)*W/r.width, y:(e.clientY-r.top)*H/r.height};
+}
+function tempAt(x,y){
+  if(!temps) return null;
+  var ix=Math.floor(x*tw/W), iy=Math.floor(y*th/H);
+  if(ix<0||iy<0||ix>=tw||iy>=th) return null;
+  var v=temps[iy*tw+ix];
+  return v===-32768?null:v/10;
+}
+function hottest(x1,y1,x2,y2){
+  if(!temps) return null;
+  var a=Math.max(0,Math.floor(Math.min(x1,x2)*tw/W)), b=Math.min(tw-1,Math.floor(Math.max(x1,x2)*tw/W));
+  var c=Math.max(0,Math.floor(Math.min(y1,y2)*th/H)), d=Math.min(th-1,Math.floor(Math.max(y1,y2)*th/H));
+  var best=-32768,bx=-1,by=-1;
+  for(var yy=c;yy<=d;yy++){
+    var row=yy*tw;
+    for(var xx=a;xx<=b;xx++){
+      var v=temps[row+xx];
+      if(v>best){best=v;bx=xx;by=yy;}
+    }
+  }
+  if(bx<0||best===-32768) return null;
+  return {t:best/10, x:(bx+0.5)*W/tw, y:(by+0.5)*H/th};
+}
+function label(text,x,y,col){
+  ctx.font="bold 13px sans-serif";
+  var w=ctx.measureText(text).width+10, h=20;
+  var lx=Math.min(Math.max(2,x+16),W-w-2), ly=Math.min(Math.max(h+2,y-14),H-4);
+  ctx.fillStyle="rgba(0,0,0,0.78)"; ctx.fillRect(lx,ly-h+4,w,h);
+  ctx.fillStyle=col; ctx.fillText(text,lx+5,ly-1);
+}
+function ring(x,y,col){
+  ctx.lineWidth=4; ctx.strokeStyle="#000"; ctx.beginPath(); ctx.arc(x,y,10,0,6.2832); ctx.stroke();
+  ctx.lineWidth=2; ctx.strokeStyle="#fff"; ctx.beginPath(); ctx.arc(x,y,10,0,6.2832); ctx.stroke();
+  ctx.lineWidth=2; ctx.strokeStyle=col;
+  ctx.beginPath(); ctx.moveTo(x-7,y); ctx.lineTo(x+7,y); ctx.moveTo(x,y-7); ctx.lineTo(x,y+7); ctx.stroke();
+}
+function draw(){
+  raf=0;
+  ctx.setTransform(dpr,0,0,dpr,0,0);
+  ctx.clearRect(0,0,W,H);
+  if(imgReady) ctx.drawImage(img,0,0,W,H);
+  if(!args) return;
+  var col=args.color||"#ff2828", lab=args.label||"";
+  if(dragStart&&dragNow){
+    var x=Math.min(dragStart.x,dragNow.x), y=Math.min(dragStart.y,dragNow.y);
+    var w=Math.abs(dragNow.x-dragStart.x), h=Math.abs(dragNow.y-dragStart.y);
+    ctx.globalAlpha=0.18; ctx.fillStyle=col; ctx.fillRect(x,y,w,h); ctx.globalAlpha=1;
+    ctx.setLineDash([6,4]); ctx.lineWidth=4; ctx.strokeStyle="#000"; ctx.strokeRect(x,y,w,h);
+    ctx.lineWidth=2; ctx.strokeStyle=col; ctx.strokeRect(x,y,w,h); ctx.setLineDash([]);
+    var hs=hottest(dragStart.x,dragStart.y,dragNow.x,dragNow.y);
+    var txt=lab+" box";
+    if(hs){ ring(hs.x,hs.y,col); txt+="  hottest "+hs.t.toFixed(1)+" \u00b0C"; }
+    label(txt,x+w,y,col);
+  } else if(hover){
+    ctx.lineWidth=3; ctx.strokeStyle="rgba(0,0,0,0.55)";
+    ctx.beginPath(); ctx.moveTo(0,hover.y); ctx.lineTo(W,hover.y); ctx.moveTo(hover.x,0); ctx.lineTo(hover.x,H); ctx.stroke();
+    ctx.lineWidth=1; ctx.strokeStyle=col;
+    ctx.beginPath(); ctx.moveTo(0,hover.y); ctx.lineTo(W,hover.y); ctx.moveTo(hover.x,0); ctx.lineTo(hover.x,H); ctx.stroke();
+    ring(hover.x,hover.y,col);
+    var t=tempAt(hover.x,hover.y);
+    label(lab+(t===null?"":"  "+t.toFixed(1)+" \u00b0C"),hover.x,hover.y,col);
+  }
+}
+function schedule(){ if(!raf) raf=requestAnimationFrame(draw); }
+
+cv.addEventListener("pointerdown",function(e){
+  cv.setPointerCapture(e.pointerId);
+  dragStart=pos(e); dragNow=dragStart; hover=dragStart; schedule();
+});
+cv.addEventListener("pointermove",function(e){
+  hover=pos(e); if(dragStart) dragNow=hover; schedule();
+});
+cv.addEventListener("pointerup",function(e){
+  if(!dragStart) return;
+  var p=pos(e), s=dragStart;
+  dragStart=null; dragNow=null; hover=p;
+  seq+=1;
+  send("streamlit:setComponentValue",{dataType:"json",value:{
+    x1:Math.round(s.x*10)/10, y1:Math.round(s.y*10)/10,
+    x2:Math.round(p.x*10)/10, y2:Math.round(p.y*10)/10,
+    width:W, height:H, t:Date.now()+"-"+seq}});
+  schedule();
+});
+cv.addEventListener("pointercancel",function(){ dragStart=null; dragNow=null; schedule(); });
+cv.addEventListener("pointerleave",function(){ if(!dragStart){ hover=null; schedule(); } });
+
+function onRender(a){
+  args=a; W=a.w; H=a.h;
+  cv.width=Math.round(W*dpr); cv.height=Math.round(H*dpr);
+  cv.style.width=W+"px"; cv.style.height=H+"px";
+  if(a.temps!==tempsSrc){
+    tempsSrc=a.temps; temps=a.temps?decodeTemps(a.temps):null; tw=a.tw||0; th=a.th||0;
+  }
+  if(a.img!==imgSrc){
+    imgSrc=a.img; imgReady=false;
+    img.onload=function(){imgReady=true; draw();};
+    img.src=a.img;
+  } else { draw(); }
+  send("streamlit:setFrameHeight",{height:H+2});
+}
+window.addEventListener("message",function(e){
+  if(e.data&&e.data.type==="streamlit:render") onRender(e.data.args||{});
+});
+send("streamlit:componentReady",{apiVersion:1});
+})();
+</script></body></html>
+"""
+
+
+def _make_canvas_component():
+    """Write the widget to a temp folder and register it (None on failure)."""
+    try:
+        folder = os.path.join(tempfile.gettempdir(), "area_canvas_fe_v1")
+        os.makedirs(folder, exist_ok=True)
+        target = os.path.join(folder, "index.html")
+        current = None
+        if os.path.exists(target):
+            with open(target, encoding="utf-8") as fh:
+                current = fh.read()
+        if current != _CANVAS_HTML:
+            with open(target, "w", encoding="utf-8") as fh:
+                fh.write(_CANVAS_HTML)
+        return components.declare_component("area_canvas", path=folder)
+    except Exception:
+        return None
+
+
+_CANVAS = _make_canvas_component()
+
+
+def _jpeg_data_url(rgb):
+    """RGB array -> data URL for the widget."""
+    ok, buf = cv2.imencode(
+        ".jpg", cv2.cvtColor(rgb, cv2.COLOR_RGB2BGR),
+        [int(cv2.IMWRITE_JPEG_QUALITY), 93],
+    )
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode()
+
+
+def _temps_payload(tmap):
+    """Temperature map -> (base64 int16 x10, width, height) for the widget."""
+    if tmap is None:
+        return "", 0, 0
+    q = np.where(np.isnan(tmap), -32768,
+                 np.clip(np.round(tmap * 10), -32767, 32767)).astype("<i2")
+    return base64.b64encode(q.tobytes()).decode(), q.shape[1], q.shape[0]
 
 
 def area_temperature(tmap, box, mode="max"):
@@ -52,6 +237,34 @@ def area_temperature(tmap, box, mode="max"):
     if mode == "max":
         return float(np.percentile(v, MAX_PERCENTILE))
     return float(np.median(v))
+
+
+def area_hotspot(tmap, box):
+    """(x, y, temperature) of the hottest pixel inside box, or None."""
+    h, w = tmap.shape[:2]
+    x1, y1, x2, y2 = box
+    x1, x2 = sorted((max(0, int(x1)), min(w, int(x2))))
+    y1, y2 = sorted((max(0, int(y1)), min(h, int(y2))))
+    win = tmap[y1:y2, x1:x2]
+    if win.size == 0 or np.isnan(win).all():
+        return None
+    iy, ix = np.unravel_index(np.nanargmax(win), win.shape)
+    return x1 + int(ix), y1 + int(iy), float(win[iy, ix])
+
+
+def _draw_pointer(img, x, y, colour, text):
+    """Visible pointer: ring + cross at (x, y) with the temperature."""
+    H, W = img.shape[:2]
+    cv2.circle(img, (x, y), 10, (0, 0, 0), 4)
+    cv2.circle(img, (x, y), 10, (255, 255, 255), 2)
+    cv2.drawMarker(img, (x, y), colour, cv2.MARKER_CROSS, 14, 2)
+    (tw, th), _ = cv2.getTextSize(text, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+    tx = min(max(2, x + 14), W - tw - 2)
+    ty = min(max(th + 2, y - 12), H - 4)
+    cv2.putText(img, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                (0, 0, 0), 4)
+    cv2.putText(img, text, (tx, ty), cv2.FONT_HERSHEY_SIMPLEX, 0.6,
+                colour, 2)
 
 
 def enhanced_view(rgb, tmap, lo, hi):
@@ -218,9 +431,42 @@ def render_area_picker(pil_image, file_key, raw_bytes=None):
             cv2.putText(disp, labels[name], (x1 + 4, max(14, y1 - 6)),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, colours[name], 2)
 
-    click = streamlit_image_coordinates(
-        disp, key=f"{k}_img", click_and_drag=True
+    # Pointer on the hottest pixel read inside each box, with its value
+    if tmap is not None:
+        shown = False
+        for name in ("max", "minA", "minB"):
+            box = pts.get(name)
+            if box is None:
+                continue
+            hs = area_hotspot(tmap, box)
+            if hs is None:
+                continue
+            hx, hy, hv = hs
+            _draw_pointer(disp, int(hx * scale), int(hy * scale),
+                          colours[name], f"{hv:.1f}")
+            shown = True
+        if shown:
+            st.caption("The ring marks the hottest pixel read inside each "
+                       "box, with its temperature.")
+
+    gen = ss.setdefault(f"{k}_gen", 0)  # new key after "Clear areas"
+    use_basic = st.checkbox(
+        "Simple selection mode (use this if the picture does not load)",
+        key=f"{k}_basic",
     )
+    if _CANVAS is None or use_basic:
+        click = streamlit_image_coordinates(
+            disp, key=f"{k}_img{gen}", click_and_drag=True
+        )
+    else:
+        t_b64, t_w, t_h = _temps_payload(tmap)
+        click = _CANVAS(
+            img=_jpeg_data_url(disp), w=int(disp.shape[1]),
+            h=int(disp.shape[0]), label=labels[key_of],
+            color="#%02x%02x%02x" % colours[key_of],
+            temps=t_b64, tw=t_w, th=t_h,
+            key=f"{k}_cv{gen}", default=None,
+        )
 
     # Process a NEW selection only (the component repeats the last value)
     if click and click != pts["last"]:
@@ -237,6 +483,7 @@ def render_area_picker(pil_image, file_key, raw_bytes=None):
     col1, col2 = st.columns(2)
     if col2.button("Clear areas", key=f"{k}_clear"):
         ss[k] = _empty()
+        ss[f"{k}_gen"] = ss.get(f"{k}_gen", 0) + 1
         st.rerun()
 
     if manual:
