@@ -135,7 +135,7 @@ function draw(){
     var hs=hottest(dragStart.x,dragStart.y,dragNow.x,dragNow.y);
     var ow=temps?Math.round(w*tw/W):Math.round(w), oh=temps?Math.round(h*th/H):Math.round(h);
     var txt=lab+" box "+ow+"x"+oh+" px";
-    if(hs){ ring(hs.x,hs.y,col); txt+="  hottest "+hs.t.toFixed(1)+" \u00b0C"; }
+    if(hs){ ring(hs.x,hs.y,col); }
     label(txt,x+w,y,col);
   } else if(hover){
     ctx.lineWidth=3; ctx.strokeStyle="rgba(0,0,0,0.55)";
@@ -143,8 +143,7 @@ function draw(){
     ctx.lineWidth=1; ctx.strokeStyle=col;
     ctx.beginPath(); ctx.moveTo(0,hover.y); ctx.lineTo(W,hover.y); ctx.moveTo(hover.x,0); ctx.lineTo(hover.x,H); ctx.stroke();
     ring(hover.x,hover.y,col);
-    var t=tempAt(hover.x,hover.y);
-    label(lab+(t===null?"":"  "+t.toFixed(1)+" \u00b0C"),hover.x,hover.y,col);
+    label(lab,hover.x,hover.y,col);
   }
 }
 function schedule(){ if(!raf) raf=requestAnimationFrame(draw); }
