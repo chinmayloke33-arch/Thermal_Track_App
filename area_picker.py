@@ -116,11 +116,25 @@ function draw(){
   if(dragStart&&dragNow){
     var x=Math.min(dragStart.x,dragNow.x), y=Math.min(dragStart.y,dragNow.y);
     var w=Math.abs(dragNow.x-dragStart.x), h=Math.abs(dragNow.y-dragStart.y);
-    ctx.globalAlpha=0.18; ctx.fillStyle=col; ctx.fillRect(x,y,w,h); ctx.globalAlpha=1;
-    ctx.setLineDash([6,4]); ctx.lineWidth=4; ctx.strokeStyle="#000"; ctx.strokeRect(x,y,w,h);
-    ctx.lineWidth=2; ctx.strokeStyle=col; ctx.strokeRect(x,y,w,h); ctx.setLineDash([]);
+    // dim everything outside the selection so the chosen area stands out
+    ctx.fillStyle="rgba(0,0,0,0.45)";
+    ctx.fillRect(0,0,W,y); ctx.fillRect(0,y+h,W,H-y-h);
+    ctx.fillRect(0,y,x,h); ctx.fillRect(x+w,y,W-x-w,h);
+    // tint inside + thick solid border (black edge, colour line)
+    ctx.globalAlpha=0.22; ctx.fillStyle=col; ctx.fillRect(x,y,w,h); ctx.globalAlpha=1;
+    ctx.lineWidth=6; ctx.strokeStyle="#000"; ctx.strokeRect(x,y,w,h);
+    ctx.lineWidth=3; ctx.strokeStyle=col; ctx.strokeRect(x,y,w,h);
+    // corner handles
+    var cs=[[x,y],[x+w,y],[x,y+h],[x+w,y+h]];
+    for(var i=0;i<4;i++){
+      ctx.fillStyle="#000"; ctx.fillRect(cs[i][0]-6,cs[i][1]-6,12,12);
+      ctx.fillStyle="#fff"; ctx.fillRect(cs[i][0]-4,cs[i][1]-4,8,8);
+    }
+    // start point marker
+    ring(dragStart.x,dragStart.y,col);
     var hs=hottest(dragStart.x,dragStart.y,dragNow.x,dragNow.y);
-    var txt=lab+" box";
+    var ow=temps?Math.round(w*tw/W):Math.round(w), oh=temps?Math.round(h*th/H):Math.round(h);
+    var txt=lab+" box "+ow+"x"+oh+" px";
     if(hs){ ring(hs.x,hs.y,col); txt+="  hottest "+hs.t.toFixed(1)+" \u00b0C"; }
     label(txt,x+w,y,col);
   } else if(hover){
