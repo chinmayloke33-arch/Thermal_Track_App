@@ -12,8 +12,8 @@ import html
 import psycopg2
 import pytesseract
 
-from thermal_core import analyze_thermal_image
-from area_picker import render_area_picker
+from thermal_core_v2 import analyze_thermal_image
+from area_picker_v2 import render_area_picker
 
 from datetime import datetime
 from zoneinfo import ZoneInfo
@@ -32,7 +32,12 @@ st.set_page_config(
 )
 
 IST = ZoneInfo("Asia/Kolkata")
-FAULT_THRESHOLD = 5.0
+# Variation of temperature compared with adjacent / nearby similar components
+#   a) above 30 C   -> attend within 24 hours
+#   b) 20 - 30 C    -> attend within 5 days
+#   c) 10 - 20 C    -> attend within 10 days
+#   d) below 10 C   -> Normal
+FAULT_THRESHOLD = 10.0  # below this the component is Normal
 NO_RECORD = "No record found"
 
 
@@ -1183,16 +1188,24 @@ def get_decision(delta):
             "Temperature values are unavailable."
         )
 
-    if delta < FAULT_THRESHOLD:
+    if delta > 30.0:
+        category, band, attend = "a", "above 30 \u00b0C", "24 hours"
+    elif delta >= 20.0:
+        category, band, attend = "b", "20-30 \u00b0C", "5 days"
+    elif delta >= FAULT_THRESHOLD:
+        category, band, attend = "c", "10-20 \u00b0C", "10 days"
+    else:
         return (
             "NO FAULT",
-            "Below the configured temperature-difference threshold."
+            "Normal: temperature variation below 10 \u00b0C compared with "
+            "adjacent / nearby similar components."
         )
 
     return (
         "FAULT",
-        "Requires inspection and attention within 2 days "
-        "under the configured rule."
+        f"Category ({category}): temperature variation {band} compared "
+        f"with adjacent / nearby similar components. "
+        f"Attend within {attend}."
     )
 
 
@@ -1970,7 +1983,8 @@ elif page == "Thermal Analysis Studio":
                         Image.open(
                             io.BytesIO(uploaded_file.getvalue())
                         ).convert("RGB"),
-                        file_key=file_key
+                        file_key=file_key,
+                        raw_bytes=uploaded_file.getvalue()
                     )
                     if picked:
                         picked = dict(picked)
